@@ -1,22 +1,10 @@
 import { EyeIcon } from "lucide-react";
-import prisma from "@/lib/db";
+import { latestUrls } from "@/lib/db";
 import CopyButton from "@/components/CopyButton";
 import LinkButton from "./LinkButton";
 
-interface UrlTypes {
-  id: string;
-  originalUrl: string;
-  shortCode: string;
-  visits: number;
-}
-
-const UrlList = async () => {
-  const urls: UrlTypes[] = await prisma.url.findMany({
-    take: 5,
-    orderBy: {
-      createdAt: "desc",
-    },
-  });
+const UrlList = () => {
+  const urls = latestUrls();
 
   const shortenerUrl = (code: string) =>
     `${process.env.NEXT_PUBLIC_BASE_URL}/${code}`;

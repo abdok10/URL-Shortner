@@ -1,5 +1,7 @@
 import UrlShortenerContainer from "@/components/UrlShortenerContainer";
 
+export const dynamic = "force-dynamic";
+
 export default function Home() {
   return (
     <main className="max-w-xl mx-auto my-12 md:my-20 space-y-6">

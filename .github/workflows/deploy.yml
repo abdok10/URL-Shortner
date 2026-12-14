@@ -1,0 +1,122 @@
+# Auto-deploy url-shortner to the side-projects server on every push to master.
+# Made with the gh-autodeploy skill (Next.js + better-sqlite3).
+#
+# better-sqlite3 is native code and the server is ARM, so GitHub only checks the code
+# (lint + build); the real install and build run on the server, in a new folder.
+# The new folder replaces the live one only after it builds; if the restarted app
+# doesn't answer, the previous folder is put back.
+# The server's own .env is copied into each new build. The database lives outside the
+# app folder (/home/deploy/data/url-shortner) and backups in /home/deploy/backups/url-shortner.
+#
+# Secrets (GitHub repo → Settings → Secrets → Actions):
+#   DEPLOY_SSH_KEY      private key for user "deploy" (public half is in
+#                       /home/deploy/.ssh/authorized_keys, comment github-actions-url-shortner)
+#   DEPLOY_KNOWN_HOSTS  the server's SSH host key line
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+    # Docs-only pushes don't deploy.
+    paths:
+      - 'app/**'
+      - 'components/**'
+      - 'lib/**'
+      - 'actions/**'
+      - 'scripts/**'
+      - 'public/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'next.config.mjs'
+      - 'tsconfig.json'
+      - 'tailwind.config.ts'
+      - 'postcss.config.mjs'
+      - 'components.json'
+      - 'eslint.config.mjs'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch: # "Run workflow" button in the Actions tab
+
+concurrency:
+  group: deploy-url-shortner
+  cancel-in-progress: false
+
+env:
+  SERVER: deploy@51.170.138.158
+  SITE_URL: https://url-shortner.abdokarchaoui.com
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint and build check
+        env:
+          NEXT_PUBLIC_BASE_URL: ${{ env.SITE_URL }}
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Pack source
+        run: git archive --format=tar.gz -o url-shortner-src.tgz HEAD
+
+      - name: Set up SSH
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Upload
+        run: scp -q url-shortner-src.tgz "$SERVER:/tmp/url-shortner-src.tgz"
+
+      - name: Build on the server, swap and restart
+        run: |
+          ssh "$SERVER" 'bash -s' <<'EOF'
+          set -e
+          cd ~
+          rm -rf url-shortner-new && mkdir url-shortner-new
+          tar -xzf /tmp/url-shortner-src.tgz -C url-shortner-new && rm /tmp/url-shortner-src.tgz
+          cp url-shortner/.env url-shortner-new/.env && chmod 600 url-shortner-new/.env
+          cd url-shortner-new
+          npm ci --no-audit --no-fund
+          npm run build
+          cd ~
+          rm -rf url-shortner-prev
+          mv url-shortner url-shortner-prev
+          mv url-shortner-new url-shortner
+          pm2 restart url-shortner --update-env >/dev/null
+          sleep 5
+          if curl -fsS -o /dev/null http://127.0.0.1:3220/; then
+            pm2 save >/dev/null
+            echo "New build is live."
+          else
+            echo "New build did not answer. Rolling back."
+            rm -rf url-shortner-failed && mv url-shortner url-shortner-failed
+            mv url-shortner-prev url-shortner
+            pm2 restart url-shortner --update-env >/dev/null
+            exit 1
+          fi
+          EOF
+
+      - name: Check the public site
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL/")
+          echo "/ HTTP $code"
+          [ "$code" = "200" ]
+          css=$(curl -s "$SITE_URL/" | grep -o '/_next/static/[^"]*\.css' | head -1)
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$SITE_URL$css")
+          echo "$css HTTP $code"
+          [ "$code" = "200" ]
